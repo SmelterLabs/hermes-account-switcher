@@ -646,16 +646,19 @@ def test_a_year_long_sign_in_is_announced_two_weeks_ahead(home):
 def guided(home, monkeypatch):
     sys.path.insert(0, str(Path(__file__).parents[1]))
     import claude_login
-    typed = []
+    typed, auto = [], []
 
     class FakeTerminal:
         def __init__(self, argv, env):
             assert argv[1:] == ['setup-token'] and env['CLAUDE_CONFIG_DIR'] == str(ops.claude_dir('gmail'))
             assert not any(k.startswith('ANTHROPIC_') for k in env)
+            assert env['BROWSER'] == 'fixture-browser.cmd'
 
         def text(self):
             shown = '\x1b[2J Use the URL below https://claude.ai/oauth/authorize?fixture \x1b[3;1H'
-            return shown + (' Your OAuth token: sk-ant-oat01-' + 'f' * 60 + ' ' if typed else '')
+            # The token appears once the code was typed and entered, or straight away when the browser came back.
+            done = typed[-1:] == ['\r'] or bool(auto)
+            return shown + (' Your OAuth token: sk-ant-oat01-' + 'f' * 60 + ' ' if done else '')
 
         def type(self, text):
             typed.append(text)
@@ -665,34 +668,110 @@ def guided(home, monkeypatch):
 
         def close(self):
             pass
+
+    class FakeCatcher:
+        command = 'fixture-browser.cmd'
+
+        def link(self, seconds):
+            return auto[0] if auto else None
+
+        def close(self):
+            pass
     monkeypatch.setattr(claude_login, 'HiddenTerminal', FakeTerminal)
+    monkeypatch.setattr(claude_login, 'LinkCatcher', FakeCatcher)
     monkeypatch.setattr(claude_login.ops, 'claude_cli', lambda path=None: 'claude.exe')
     monkeypatch.setattr(claude_login.subprocess, 'run', lambda *a, **k: None)
+    monkeypatch.setattr(claude_login.time, 'sleep', lambda s: None)
     monkeypatch.setattr('builtins.input', lambda prompt='': 'fixture-code')
     login('gmail', ops.CLAUDE['gmail'][1])
-    return claude_login, typed
+    return claude_login, typed, auto
 
 
 def test_the_guided_year_long_sign_in_is_kept_only_for_the_same_account(guided, monkeypatch, capsys):
-    claude_login, typed = guided
+    claude_login, typed, auto = guided
     orgs = {'fixture-access-gmail': 'org-one'}
     monkeypatch.setattr(ops, '_token_organization', lambda token: orgs.get(token, 'org-two'))
-    assert claude_login.make_year_token('gmail') is False
-    assert typed == ['fixture-code\r'] and ops.year_token('gmail') is None
-    assert 'another account' in capsys.readouterr().out
+    assert 'another account' in claude_login.make_year_token('gmail')
+    # The code and its Enter are typed separately.
+    assert typed == ['fixture-code', '\r'] and ops.year_token('gmail') is None
     typed.clear()
     orgs['sk-ant-oat01-' + 'f' * 60] = 'org-one'
-    assert claude_login.make_year_token('gmail') is True
+    assert claude_login.make_year_token('gmail') is None
     assert ops.year_token('gmail') == 'sk-ant-oat01-' + 'f' * 60
     assert ops.year_token_record('gmail')['organization'] == 'org-one'
     assert 'sk-ant-oat01' not in capsys.readouterr().out
 
 
+def test_an_approval_that_comes_back_through_the_browser_needs_no_code(guided, monkeypatch, capsys):
+    claude_login, typed, auto = guided
+    auto.append('https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback')
+    monkeypatch.setattr('builtins.input', lambda prompt='': pytest.fail('no code is asked for'))
+    monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
+    assert claude_login.make_year_token('gmail') is None
+    assert typed == [] and ops.year_token('gmail')
+    assert 'no code to paste' in capsys.readouterr().out
+
+
+def test_a_stored_year_long_sign_in_that_does_not_verify_is_removed_and_reported(guided, monkeypatch):
+    claude_login, typed, auto = guided
+    monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
+    monkeypatch.setattr(ops, 'claude_identity', lambda key: (_ for _ in ()).throw(SwitchError('fixture refusal')))
+    problem = claude_login.make_year_token('gmail')
+    assert 'did not verify (fixture refusal)' in problem and ops.year_token('gmail') is None
+    assert ops.year_token_record('gmail') == {}
+
+
+def test_the_summary_never_says_ok_for_an_account_without_a_year_long_sign_in(guided, monkeypatch):
+    claude_login, typed, auto = guided
+    monkeypatch.setattr(ops, '_oauth_profile', lambda token: ops.CLAUDE['gmail'][1])
+    monkeypatch.setattr(claude_login, 'make_year_token', lambda key: 'Claude Code did not hand over a year-long sign-in')
+    assert claude_login.enrol('gmail').startswith('FAILED: no year-long sign-in, because Claude Code did not hand over')
+
+
 def test_signing_in_again_removes_a_dead_year_long_sign_in_and_makes_a_new_one(guided, monkeypatch):
-    claude_login, typed = guided
+    claude_login, typed, auto = guided
     year_token('gmail', created=time.time() - 400 * 86400)
     monkeypatch.setattr(ops, '_oauth_profile', lambda token: ops.CLAUDE['gmail'][1])
     monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
-    assert claude_login.enrol('gmail') is True
+    assert claude_login.enrol('gmail').startswith('OK: year-long sign-in stored and verified')
     assert ops.year_token('gmail') == 'sk-ant-oat01-' + 'f' * 60
     assert ops.year_token_ends('gmail') > time.time() + 360 * 86400
+
+
+FAKE_CLAUDE = r'''
+import os, subprocess, sys, time
+mode = os.environ['FAKE_MODE']
+print("Browser didn't open? Use the URL below https://claude.ai/oauth/authorize?fixture-manual", flush=True)
+subprocess.run([os.environ['BROWSER'], 'https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback'])
+if mode == 'code':
+    line = input('Paste code here if prompted > ')
+    if line.strip() != 'the-code':
+        print('OAuth error: That code was not accepted.', flush=True)
+        time.sleep(30)
+        sys.exit(1)
+else:
+    time.sleep(1)
+print('Your OAuth token: sk-ant-oat01-' + 'e' * 60, flush=True)
+'''
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize('mode', ['browser', 'code'])
+def test_the_hidden_terminal_runs_a_real_sign_in_round_end_to_end(home, tmp_path, monkeypatch, mode):
+    """Real pseudo console, real browser catcher, a stand-in for Claude Code that exits right after printing."""
+    sys.path.insert(0, str(Path(__file__).parents[1]))
+    import claude_login
+    script = tmp_path / 'fake_claude.py'
+    script.write_text(FAKE_CLAUDE, encoding='utf-8')
+    launcher = tmp_path / 'claude.cmd'
+    launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding='utf-8')
+    monkeypatch.setattr(claude_login.ops, 'claude_cli', lambda path=None: str(launcher))
+    monkeypatch.setenv('FAKE_MODE', mode)
+    monkeypatch.setattr(claude_login.subprocess, 'run', lambda *a, **k: None)
+    presses = iter([mode == 'code'] + [False] * 10_000)
+    monkeypatch.setattr(claude_login, 'enter_pressed', lambda: next(presses))
+    monkeypatch.setattr('builtins.input', lambda prompt='': 'the-code')
+    monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
+    login('gmail', ops.CLAUDE['gmail'][1])
+    assert claude_login.make_year_token('gmail') is None
+    assert ops.year_token('gmail') == 'sk-ant-oat01-' + 'e' * 60

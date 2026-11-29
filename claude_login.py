@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -172,81 +173,222 @@ class HiddenTerminal:
             self._k32.CloseHandle(handle)
 
 
-LINK = re.compile(r'https://claude\.ai/\S+|https://claude\.com/\S+')
+AUTHORIZE = re.compile(r'https://claude\.ai/\S*oauth/authorize\S*|https://claude\.com/\S*oauth/authorize\S*')
 YEAR_TOKEN = re.compile(r'sk-ant-oat01-[A-Za-z0-9_-]{40,}')
+# How long one browser approval may take before the step gives up and says so.
+APPROVAL_SECONDS = 600
+
+
+def note(key, text):
+    """One line in the sign-in log, for finding out afterwards what happened. Never a token, code or link."""
+    try:
+        path = ops.ROOT / 'logs' / 'account-switcher-sign-in.log'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {key}: {text}\n')
+    except OSError:
+        pass
 
 
 def wait_for(terminal, pattern, seconds):
+    """The first match in the hidden terminal's output. Claude Code can exit before the last of its output
+    has been read, so after it exits the output is read once more."""
     end = time.time() + seconds
     while time.time() < end:
         found = pattern.search(terminal.text())
-        if found or not terminal.running():
+        if found:
+            return found.group(0)
+        if not terminal.running():
+            time.sleep(1)
+            found = pattern.search(terminal.text())
             return found and found.group(0)
         time.sleep(0.3)
     return None
 
 
-def make_year_token(key):
-    """Mint the account's year-long sign-in with `claude setup-token` and keep it only if it belongs to the
-    same Anthropic account as the folder's own login, which must already be verified."""
-    label, email = CLAUDE[key]
-    folder = ops.claude_dir(key)
+class LinkCatcher:
+    """What Claude Code is given as its browser. It opens nothing (an open browser that is already signed in
+    would approve as whoever that is); it keeps the link Claude Code wanted to open. That link sends the
+    browser back to Claude Code on this PC, so the approval finishes by itself, with no code to paste."""
+
+    def __init__(self):
+        self.folder = Path(tempfile.mkdtemp(prefix='claude-sign-in-'))
+        self.file = self.folder / 'link.txt'
+        recorder = self.folder / 'keep_link.py'
+        recorder.write_text('import sys\nopen(sys.argv[1], "w", encoding="utf-8").write(" ".join(sys.argv[2:]))\n',
+                            encoding='utf-8')
+        self.command = self.folder / 'browser.cmd'
+        self.command.write_text(f'@"{sys.executable}" "{recorder}" "{self.file}" %*\r\n', encoding='utf-8')
+
+    def link(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                found = AUTHORIZE.search(self.file.read_text(encoding='utf-8'))
+            except OSError:
+                found = None
+            if found:
+                return found.group(0)
+            time.sleep(0.3)
+        return None
+
+    def close(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def enter_pressed():
+    """True when Enter was pressed in this window since the last look; other keys are dropped."""
+    try:
+        import msvcrt
+    except ImportError:
+        return False
+    pressed = False
+    while msvcrt.kbhit():
+        pressed = msvcrt.getwch() in ('\r', '\n') or pressed
+    return pressed
+
+
+def approve(key, terminal, catcher, finished):
+    """Walk the person through one browser approval for the Claude Code command in ``terminal``.
+    True once ``finished()`` says the command got what it needed."""
+    email = CLAUDE[key][1]
+    auto = catcher.link(20)
+    manual = wait_for(terminal, AUTHORIZE, 5 if auto else 60)
+    if not (auto or manual):
+        print('FAILED: Claude Code did not give a sign-in link.')
+        note(key, 'no sign-in link')
+        return False
+    ask_code = auto is None
+    if auto:
+        subprocess.run(['clip.exe'], input=auto, text=True)
+        print(f'\nA sign-in link is on your CLIPBOARD. Open a PRIVATE browser window (Ctrl+Shift+N), press Ctrl+V in '
+              f'the address bar and Enter, sign in as {email}, and click Authorize.\n'
+              'This window carries on by itself once you approve; there is no code to paste.\n'
+              '(Only if the page shows a code instead, press Enter here.)')
+        note(key, 'waiting for approval through the browser return link')
+        end = time.time() + APPROVAL_SECONDS
+        while time.time() < end:
+            if finished():
+                return True
+            if not terminal.running():
+                time.sleep(1)
+                return finished()
+            if enter_pressed():
+                ask_code = True
+                break
+            time.sleep(0.3)
+        else:
+            print('FAILED: no approval arrived within ten minutes.')
+            note(key, 'approval timed out')
+            return False
+    if not manual:
+        print('FAILED: Claude Code gave no link for signing in with a code.')
+        note(key, 'no code link')
+        return False
+    subprocess.run(['clip.exe'], input=manual, text=True)
+    print(f'\nA sign-in link {"for a code " if auto else ""}is on your CLIPBOARD. In a PRIVATE browser window: Ctrl+V in '
+          f'the address bar, Enter, sign in as {email}, click Authorize, and copy the code the page shows.')
+    note(key, 'waiting for a pasted code')
+    try:
+        code = input('Paste the code here (Ctrl+V or right-click) and press Enter: ').strip()
+    except (KeyboardInterrupt, EOFError):
+        print('\nCancelled.')
+        note(key, 'cancelled at the code prompt')
+        return False
+    if not code:
+        print('FAILED: no code was pasted.')
+        note(key, 'empty code')
+        return False
+    # The code and the Enter go separately, so Claude Code's input box cannot take the Enter as part of a paste.
+    terminal.type(code)
+    time.sleep(0.5)
+    terminal.type('\r')
+    end = time.time() + 120
+    while time.time() < end:
+        if finished():
+            return True
+        if not terminal.running():
+            time.sleep(1)
+            return finished()
+        time.sleep(0.3)
+    return finished()
+
+
+def run_claude(key, args):
+    """Claude Code in a hidden terminal with its browser caught, or None (and the reason printed)."""
     exe = ops.claude_cli()
     if not exe:
-        print('The claude command was not found; install Claude Code first.')
-        return False
-    print(f'\nNow the year-long sign-in, so {label} does not need signing in again for a year.')
+        print('FAILED: the claude command was not found; install Claude Code first.')
+        note(key, 'no claude command')
+        return None, None
+    catcher = LinkCatcher()
+    env = cli_env(ops.claude_dir(key))
+    env['BROWSER'] = str(catcher.command)
     try:
-        terminal = HiddenTerminal([exe, 'setup-token'], cli_env(folder))
+        return HiddenTerminal([exe, *args], env), catcher
     except OSError as exc:
-        print(f'Claude Code could not be started for it ({type(exc).__name__}); the four-week sign-in stays in use.')
-        return False
+        catcher.close()
+        print(f'FAILED: Claude Code could not be started ({type(exc).__name__}).')
+        note(key, f'start failed {type(exc).__name__}')
+        return None, None
+
+
+def make_year_token(key):
+    """Mint the account's year-long sign-in with `claude setup-token`, keep it only if it belongs to the same
+    Anthropic account as the folder's own verified login, and confirm it with Anthropic as a switch would.
+    Returns None when it is stored and verified, else the reason it is not."""
+    email = CLAUDE[key][1]
+    folder = ops.claude_dir(key)
+    print(f'\nNow the year-long sign-in for Claude as {email}, so it does not need signing in again for a year.')
+    note(key, 'year-long sign-in started')
+    terminal, catcher = run_claude(key, ['setup-token'])
+    if terminal is None:
+        return 'Claude Code could not be started'
+    found = []
+
+    def finished():
+        if not found:
+            match = YEAR_TOKEN.search(terminal.text())
+            if match:
+                found.append(match.group(0))
+        return bool(found)
     try:
-        link = wait_for(terminal, LINK, 60)
-        if not link:
-            print('Claude Code did not print a sign-in link; the four-week sign-in stays in use.')
-            return False
-        subprocess.run(['clip.exe'], input=link, text=True)
-        print('\nA new sign-in link is on your CLIPBOARD. In a private browser window: Ctrl+V into the address bar, '
-              f'Enter, sign in as {email}, Authorize.\n')
-        try:
-            code = input('If the page shows a code, paste it here (right-click or Ctrl+V); either way press Enter: ').strip()
-        except (KeyboardInterrupt, EOFError):
-            print('\nCancelled; nothing was stored. The four-week sign-in stays in use.')
-            return False
-        if code:
-            terminal.type(code + '\r')
-        token = wait_for(terminal, YEAR_TOKEN, 120)
+        approved = approve(key, terminal, catcher, finished)
     finally:
         terminal.close()
-    if not token:
-        print('Claude Code did not hand over a year-long sign-in; nothing was stored. The four-week sign-in stays in use.')
-        return False
-    # The token cannot name its owner; its organization must match the verified login's.
+        catcher.close()
+    if not approved:
+        note(key, 'year-long sign-in not handed over')
+        return 'Claude Code did not hand over a year-long sign-in'
+    token = found[0]
     try:
         minted = ops._token_organization(token)
         known = ops._token_organization(ops._credentials(key)['accessToken'])
     except Exception as exc:
         code = getattr(exc, 'code', None)
-        print(f'The new sign-in could not be checked with Anthropic ({f"HTTP {code}" if isinstance(code, int) else type(exc).__name__}); '
-              'nothing was stored. Run this again.')
-        return False
+        note(key, f'organization check failed {code or type(exc).__name__}')
+        return f'Anthropic could not check it ({f"HTTP {code}" if isinstance(code, int) else type(exc).__name__})'
     if not minted or minted != known:
-        print(f'FAILED: the year-long sign-in was made for another account than {email}; it was not stored. '
-              'Run this again in a private browser window.')
-        return False
+        note(key, 'year-long sign-in belongs to another account')
+        return f'it was made for another account than {email} (sign in as {email} in a private window)'
     (folder / ops.YEAR_TOKEN_FILE).write_text(token, encoding='utf-8')
     ops.record_year_token(key, minted)
-    print(f'OK: {label} now has a year-long sign-in; it runs out on '
-          f'{time.strftime("%b %d, %Y", time.localtime(ops.year_token_ends(key)))}.')
-    return True
+    try:
+        method = ops.claude_identity(key)['method']
+    except SwitchError as exc:
+        method, reason = None, str(exc)
+    if method != 'year token':
+        discard_year_token(folder)
+        note(key, 'stored year-long sign-in did not verify; removed')
+        return f'it was stored but did not verify ({reason if method is None else method}); it was removed'
+    note(key, 'year-long sign-in stored and verified')
+    return None
 
 
 def year_token_state(key):
     """``ok`` (good and recorded), ``none``, ``unchecked`` (only a verified login can vouch for it) or
     ``unknown`` (Anthropic could not be asked). A token made outside this plugin is recorded once the
     folder's own login proves it is the same account; a dead or foreign one is removed."""
-    email = CLAUDE[key][1]
     if not ops.year_token(key):
         return 'none'
     try:
@@ -267,91 +409,92 @@ def year_token_state(key):
         except Exception as exc:
             print(f'The year-long sign-in could not be recorded just now ({type(exc).__name__}); run this again.')
             return 'unknown'
-    when = time.strftime('%b %d, %Y', time.localtime(ops.year_token_ends(key)))
-    print(f'Has a year-long sign-in for {email}, good until {when}.')
     return 'ok'
 
 
+def good_until(key):
+    return time.strftime('%b %d, %Y', time.localtime(ops.year_token_ends(key)))
+
+
 def enrol(key):
-    label, email = CLAUDE[key]
+    """Give one account a verified year-long sign-in. Returns the line for the summary."""
+    email = CLAUDE[key][1]
     folder = ops.claude_dir(key)
     folder.mkdir(parents=True, exist_ok=True)
-    print(f'\n=== {label} ({email}) ===\nFolder: {folder}')
+    print(f'\n=== Claude as {email} ===')
     state = year_token_state(key)
-    if state in ('ok', 'unknown'):
-        return state == 'ok'
+    if state == 'ok':
+        line = f'OK: already has a year-long sign-in, good until {good_until(key)}'
+        print(line)
+        return line
+    if state == 'unknown':
+        line = 'FAILED: its year-long sign-in could not be checked with Anthropic just now; run this again'
+        print(line)
+        return line
     try:
-        identity = ops._login_identity(key)
-        print(f'Logged in as {identity["email"]} (verified by {identity["method"]}).')
+        ops._login_identity(key)
     except SwitchError:
-        if not sign_in(key):
-            return False
+        problem = sign_in(key)
+        if problem:
+            line = f'FAILED: {problem}'
+            print(line)
+            return line
     if state == 'unchecked' and year_token_state(key) == 'ok':
-        return True
-    make_year_token(key)
-    return True
+        line = f'OK: year-long sign-in checked, good until {good_until(key)}'
+        print(line)
+        return line
+    problem = make_year_token(key)
+    line = f'FAILED: no year-long sign-in, because {problem}' if problem else \
+        f'OK: year-long sign-in stored and verified with Anthropic, good until {good_until(key)}'
+    print(line)
+    return line
 
 
 def sign_in(key):
-    """The folder's own (four-week) login, through a browser sign-in."""
-    label, email = CLAUDE[key]
+    """The folder's own (four-week) login, which must prove the account before a year-long sign-in is made.
+    Returns None when it is in place and verified, else the reason it is not."""
+    email = CLAUDE[key][1]
     folder = ops.claude_dir(key)
-    exe = ops.claude_cli()
-    if not exe:
-        print('The claude command was not found; install Claude Code first.')
-        return False
-    env = cli_env(folder)
-    print(f'No browser will open. Copy the link printed below into a PRIVATE/incognito window and sign in as {email}.')
-    # The CLI's own raw-mode prompt rejects pasted text in some consoles, so the code is taken by a plain
-    # Python prompt and written to the CLI's stdin.
-    proc = subprocess.Popen([exe, 'auth', 'login', '--claudeai', '--email', email], env=env, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
-    import queue
-    import threading
-    lines = queue.Queue()
-    threading.Thread(target=lambda: [lines.put(l) for l in iter(proc.stdout.readline, '')], daemon=True).start()
-    link = None
-    while link is None and proc.poll() is None:
+    print(f'First a normal sign-in for Claude as {email}.')
+    note(key, 'normal sign-in started')
+    path = folder / '.credentials.json'
+    before = path.stat().st_mtime if path.exists() else None
+    # Claude Code's login runs in a hidden terminal too: run in this window, it changes the window's keyboard
+    # mode and a code pasted at this script's prompt is lost.
+    terminal, catcher = run_claude(key, ['auth', 'login', '--claudeai', '--email', email])
+    if terminal is None:
+        return 'Claude Code could not be started'
+
+    def finished():
+        if terminal.running():
+            return False
         try:
-            line = lines.get(timeout=1)
-        except queue.Empty:
-            continue
-        if 'https://' in line:
-            link = line[line.index('https://'):].strip()
-    if link is None:
-        print('The CLI did not print a sign-in link; nothing was stored.')
-        return False
-    # Put the link on the clipboard: selecting text in the terminal and pressing Ctrl+C interrupts this script.
-    subprocess.run(['clip.exe'], input=link, text=True)
-    print('\nThe sign-in link is on your CLIPBOARD. In a private browser window: Ctrl+V into the '
-          f'address bar, Enter, sign in as {email}, Authorize.\n')
+            cred = ops._credentials(key, attempts=2, pause=0.1)
+        except ops.CredentialsUnreadable:
+            return False
+        changed = path.exists() and path.stat().st_mtime != before
+        return changed and bool(cred.get('accessToken') and cred.get('refreshToken'))
     try:
-        code = input('Then paste the code the page shows here (right-click or Ctrl+V) and press Enter: ').strip()
-    except (KeyboardInterrupt, EOFError):
-        proc.kill()
-        print('\nCancelled; nothing was stored. Run this again when ready.')
-        return False
+        approved = approve(key, terminal, catcher, finished)
+    finally:
+        terminal.close()
+        catcher.close()
+    if not approved:
+        note(key, 'normal sign-in not completed')
+        return 'the normal sign-in did not complete'
     try:
-        proc.stdin.write(code + '\n')
-        proc.stdin.flush()
-        proc.wait(timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        proc.kill()
-    # CLI output may contain account or authorization metadata. Do not echo it.
-    try:
-        identity = ops._login_identity(key)
+        ops._login_identity(key)
     except WrongAccount as exc:
         # The folder may never hold a login for another account: a switch would hand it to Hermes as this one.
         discard_login(folder)
-        print(f'FAILED: {exc}')
-        print('That login was discarded; the folder holds no login now. Run this again in a private browser window.')
-        return False
+        note(key, 'normal sign-in was another account; discarded')
+        return f'{exc} That login was discarded'
     except SwitchError as exc:
-        print(f'FAILED: {exc}')
-        print('The login could not be verified and stays in the folder; switching stays blocked until it verifies.')
-        return False
-    print(f'OK: {label} folder holds a login for {identity["email"]}.')
-    return True
+        note(key, 'normal sign-in did not verify')
+        return str(exc)
+    print(f'OK: normal sign-in verified for {email}.')
+    note(key, 'normal sign-in verified')
+    return None
 
 
 if __name__ == '__main__':
@@ -360,6 +503,8 @@ if __name__ == '__main__':
     if any(k not in CLAUDE for k in keys):
         raise SystemExit('Choose one configured Claude account key or all.')
     results = {k: enrol(k) for k in keys}
-    kinds = {k: ('year-long sign-in' if ops.year_token(k) and ops.year_token_record(k) else 'four-week sign-in') if v else 'not logged in'
-             for k, v in results.items()}
-    print('\nSummary: ' + ', '.join(f'{k}: {kind}' for k, kind in kinds.items()))
+    print('\nSummary:')
+    for key, line in results.items():
+        print(f'  Claude as {CLAUDE[key][1]}: {line}')
+    if any(line.startswith('FAILED') for line in results.values()):
+        print('\nRun the same command again for the accounts that FAILED; the ones marked OK are skipped.')
