@@ -1,5 +1,17 @@
 # Release notes — Hermes Account Switcher
 
+## 1.4.13
+
+Steadier Claude sign-in prompts, after the first real run of 1.4.12.
+
+- **Seen.** 1.4.12 worked on a real PC (the browser return finished rounds with no code), but a leftover Enter
+  in the keyboard buffer switched one round to the code fallback in its first second, and in another round
+  the sign-in link was pasted at the code prompt, which failed the account.
+- **Changed.** Keys pressed before the link is shown are dropped, and the fallback needs C instead of Enter.
+  A pasted link is refused with "That is the sign-in link, not the code" and the code is asked for again
+  (three tries). The text says an emailed sign-in code goes into the browser page. A normal sign-in counts as
+  soon as its login file is written.
+
 ## 1.4.12
 
 The Claude sign-in step no longer needs pasted codes, and it never reports OK for an account it did not finish.
