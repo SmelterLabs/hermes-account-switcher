@@ -6,7 +6,7 @@ not been proven is in [docs/acceptance.md](docs/acceptance.md).
 
 ## What this is
 
-A Windows-only Hermes Desktop plugin (ID `account-switcher`, version 1.4.11)
+A Windows-only Hermes Desktop plugin (ID `account-switcher`, version 1.4.12)
 that switches which Codex login and which Claude subscription account every local Hermes profile
 on the PC uses, through one idle-only, verified restart. It began as a private tool tailored to
 one machine and is packaged here for anyone. **The working behavior was preserved, not
@@ -301,7 +301,19 @@ checked against the login, never inferred from a label**.
   and waits. `claude_login.py` runs it in a hidden Windows pseudo console (`HiddenTerminal`, ConPTY through
   ctypes, 2000 columns so nothing wraps), takes the link and the token off its output, and writes the token to
   the folder without showing it. The child needs `STARTF_USESTDHANDLES` with empty handles, or it inherits the
-  script's redirected handles and the pseudo console stays blank.
+  script's redirected handles and the pseudo console stays blank. The normal sign-in (`claude auth login`)
+  runs there too (1.4.12): run in the user's own window it changed that window's keyboard mode, and a code
+  pasted at the script's prompt was lost. After Claude Code exits, `wait_for` reads the output once more,
+  because the last of it can arrive after the exit.
+- **No code to paste: the browser link Claude Code wanted to open returns to it (1.4.12).** Both commands
+  listen on `127.0.0.1` and try to open a link whose `redirect_uri` is `http://localhost:<port>/callback`;
+  the link they print instead is the one whose page shows a code. `LinkCatcher` sets `BROWSER` to a small
+  `.cmd` that writes its argument to a temporary file and opens nothing, and that link goes on the clipboard.
+  A private window on the same PC approves and Claude Code finishes by itself. Enter at the prompt falls back
+  to the printed link and a pasted code (typed into Claude Code, then Enter separately).
+- **A round says OK only after a switch would accept it.** `make_year_token` stores the token, then calls
+  `claude_identity()`; anything but `year token` removes it and reports FAILED with the reason. Each step
+  is written, without tokens, codes or links, to `logs\account-switcher-sign-in.log`.
 - **Claude's sign-in lands as whoever the browser is signed in as.** The identity check catches
   it. A private browser window avoids it.
 - **The identity check reaches Anthropic over the network and can fail for a moment;** it retries

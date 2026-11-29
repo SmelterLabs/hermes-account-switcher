@@ -20,14 +20,17 @@ What that needs, and what to expect:
   window warns two weeks before it runs out (three days ahead for an account still on the four-week one).
 
 - Plugin ID: `account-switcher`
-- Version: **1.4.11** ([latest release](https://github.com/SmelterLabs/hermes-account-switcher/releases/latest))
+- Version: **1.4.12** ([latest release](https://github.com/SmelterLabs/hermes-account-switcher/releases/latest))
 - Platform: **Windows only**
 - Scope: local Hermes profiles on this machine. Remote machines, the standalone Codex app, and
   Claude Code's own sessions are not touched.
 
 ## Status
 
-Version **1.4.11** makes a switch that has to restart the gateway wait for a session's background job instead
+Version **1.4.12** makes the Claude sign-in step work without pasting codes: the browser hands the
+approval straight back, both sign-in rounds run in a hidden terminal so a pasted code can no longer be
+lost, and each account ends with OK only once its year-long sign-in is stored and verified with Anthropic.
+Version 1.4.11 makes a switch that has to restart the gateway wait for a session's background job instead
 of failing with "The Hermes gateway did not stop." Version 1.4.10 stops a false warning: a Codex login that Hermes had set aside after an error and was
 already using again was still shown as at its usage limit, with another account paying. Version 1.4.9 gives
 each Claude account a year-long sign-in, so the four-weekly sign-in is no longer

@@ -1,5 +1,22 @@
 # Release notes — Hermes Account Switcher
 
+## 1.4.12
+
+The Claude sign-in step no longer needs pasted codes, and it never reports OK for an account it did not finish.
+
+- **The failures (seen on a real PC).** In the normal sign-in round, `claude auth login` shared the user's
+  terminal, changed its keyboard mode, and the code pasted at the script's prompt was lost; Claude Code had
+  already blanked the expired login, so the account was left with none. In the year-long round a code went
+  in but no token was stored, and the run said so only in passing.
+- **No pasting.** Claude Code's own browser link returns to it on `localhost`. `LinkCatcher` catches that link
+  (it opens nothing) and puts it on the clipboard; approving in a private window finishes the round. Enter
+  falls back to a pasted code.
+- **Both rounds in the hidden terminal**, the code and its Enter typed separately, and the output read once
+  more after Claude Code exits.
+- **OK means verified.** Each account ends OK only when its year-long sign-in is stored and accepted by the
+  same check a switch runs; otherwise FAILED with the reason. The summary names accounts as "Claude as
+  <email>". Steps are logged to `logs\account-switcher-sign-in.log` without secrets.
+
 ## 1.4.11
 
 A switch that restarts the gateway now waits for a session's background job instead of failing on it.

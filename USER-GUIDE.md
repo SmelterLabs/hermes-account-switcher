@@ -108,18 +108,20 @@ Once per Claude account, with a short name of your choosing and the account's em
 setup.cmd claude personal me@example.com
 ```
 
-1. The tool prints a sign-in link and copies it to your clipboard. No browser opens by itself, so
-   a browser that is already signed in cannot log you in as the wrong account.
-2. Paste the link into a **private** browser window, sign in as that account, and approve.
-3. Paste the code the page shows back into the terminal.
-4. The tool asks Anthropic who signed in. If it was the wrong account, the login is thrown away.
-5. Next it makes the account's **year-long sign-in**: a second link lands on your clipboard. Open it in
-   the private window the same way and approve (paste the code if the page shows one, then press Enter).
-   It is kept only if Anthropic says it belongs to the same account. After this, the account does not
-   need signing in again for a year; the switch window reminds you two weeks before.
+1. The tool puts a sign-in link on your clipboard. No browser opens by itself, so a browser that is
+   already signed in cannot log you in as the wrong account.
+2. Open a **private** browser window (Ctrl+Shift+N), press Ctrl+V in the address bar and Enter, sign in
+   as that account, and click Authorize. The page hands the approval back to the tool on this PC by
+   itself: there is no code to paste. (Only if the page shows a code instead, press Enter in the tool and
+   follow what it says.)
+3. If the account was not signed in yet, that was its normal sign-in, and a second link follows for its
+   **year-long sign-in**. Approve it the same way, in the same private window.
+4. The tool checks with Anthropic that both belong to that account, and ends the account with **OK** only
+   when its year-long sign-in is stored and verified. Anything else ends in **FAILED** with the reason.
 
-Already signed in? Running `setup.cmd claude <key>` again skips straight to step 5, and does nothing at all
-for an account that already has a year-long sign-in.
+After this the account does not need signing in again for a year; the switch window reminds you two weeks
+before. Running the command again skips every account marked OK, so it is safe to repeat for the ones that
+FAILED.
 
 ## Step 4 — Switch accounts
 
