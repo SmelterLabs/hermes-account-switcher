@@ -709,7 +709,7 @@ def test_an_approval_that_comes_back_through_the_browser_needs_no_code(guided, m
     monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
     assert claude_login.make_year_token('gmail') is None
     assert typed == [] and ops.year_token('gmail')
-    assert 'no code to paste' in capsys.readouterr().out
+    assert 'nothing to type here' in capsys.readouterr().out
 
 
 def test_a_stored_year_long_sign_in_that_does_not_verify_is_removed_and_reported(guided, monkeypatch):
@@ -768,10 +768,65 @@ def test_the_hidden_terminal_runs_a_real_sign_in_round_end_to_end(home, tmp_path
     monkeypatch.setattr(claude_login.ops, 'claude_cli', lambda path=None: str(launcher))
     monkeypatch.setenv('FAKE_MODE', mode)
     monkeypatch.setattr(claude_login.subprocess, 'run', lambda *a, **k: None)
-    presses = iter([mode == 'code'] + [False] * 10_000)
-    monkeypatch.setattr(claude_login, 'enter_pressed', lambda: next(presses))
+    # The first look only drops keys pressed before the link was shown; C on the second asks for a code.
+    presses = iter([False, mode == 'code'] + [False] * 10_000)
+    monkeypatch.setattr(claude_login, 'key_pressed', lambda wanted: next(presses))
     monkeypatch.setattr('builtins.input', lambda prompt='': 'the-code')
     monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
     login('gmail', ops.CLAUDE['gmail'][1])
     assert claude_login.make_year_token('gmail') is None
     assert ops.year_token('gmail') == 'sk-ant-oat01-' + 'e' * 60
+
+
+def test_a_pasted_link_is_refused_and_the_code_is_asked_for_again(guided, monkeypatch, capsys):
+    claude_login, typed, auto = guided
+    answers = iter(['https://claude.ai/oauth/authorize?code=true&login_hint=x', '', 'fixture-code'])
+    monkeypatch.setattr('builtins.input', lambda prompt='': next(answers))
+    monkeypatch.setattr(ops, '_token_organization', lambda token: 'org-one')
+    assert claude_login.make_year_token('gmail') is None
+    assert typed == ['fixture-code', '\r']
+    out = capsys.readouterr().out
+    assert 'That is the sign-in link, not the code' in out and 'Nothing was pasted' in out
+
+
+def test_a_normal_sign_in_counts_once_the_new_login_is_written_even_if_claude_code_stays_open(home, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).parents[1]))
+    import claude_login
+    path = ops.claude_dir('gmail') / '.credentials.json'
+    login('gmail', ops.CLAUDE['gmail'][1])
+    data = json.loads(path.read_text(encoding='utf-8'))
+    data['claudeAiOauth'].update(accessToken='', refreshToken='')
+    path.write_text(json.dumps(data), encoding='utf-8')
+
+    class Stays:
+        def __init__(self, argv, env):
+            pass
+
+        def text(self):
+            return ''
+
+        def running(self):
+            return True
+
+        def close(self):
+            pass
+
+    class Back:
+        command = 'fixture-browser.cmd'
+
+        def link(self, seconds):
+            # The browser came back: Claude Code writes the login and stays open.
+            login('gmail', ops.CLAUDE['gmail'][1])
+            import os
+            os.utime(path, (time.time() + 5, time.time() + 5))
+            return 'https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback'
+
+        def close(self):
+            pass
+    monkeypatch.setattr(claude_login, 'HiddenTerminal', Stays)
+    monkeypatch.setattr(claude_login, 'LinkCatcher', Back)
+    monkeypatch.setattr(claude_login.ops, 'claude_cli', lambda path=None: 'claude.exe')
+    monkeypatch.setattr(claude_login.subprocess, 'run', lambda *a, **k: None)
+    monkeypatch.setattr(claude_login.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(ops, '_oauth_profile', lambda token: ops.CLAUDE['gmail'][1])
+    assert claude_login.sign_in('gmail') is None

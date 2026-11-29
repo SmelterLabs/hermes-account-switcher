@@ -6,7 +6,7 @@ not been proven is in [docs/acceptance.md](docs/acceptance.md).
 
 ## What this is
 
-A Windows-only Hermes Desktop plugin (ID `account-switcher`, version 1.4.12)
+A Windows-only Hermes Desktop plugin (ID `account-switcher`, version 1.4.13)
 that switches which Codex login and which Claude subscription account every local Hermes profile
 on the PC uses, through one idle-only, verified restart. It began as a private tool tailored to
 one machine and is packaged here for anyone. **The working behavior was preserved, not
@@ -309,8 +309,11 @@ checked against the login, never inferred from a label**.
   listen on `127.0.0.1` and try to open a link whose `redirect_uri` is `http://localhost:<port>/callback`;
   the link they print instead is the one whose page shows a code. `LinkCatcher` sets `BROWSER` to a small
   `.cmd` that writes its argument to a temporary file and opens nothing, and that link goes on the clipboard.
-  A private window on the same PC approves and Claude Code finishes by itself. Enter at the prompt falls back
-  to the printed link and a pasted code (typed into Claude Code, then Enter separately).
+  A private window on the same PC approves and Claude Code finishes by itself. C (not Enter: a stray Enter
+  left in the keyboard buffer from an earlier round triggered it on the owner's PC) falls back to the printed
+  link and a pasted code, typed into Claude Code, then Enter separately; keys pressed before the link is shown
+  are dropped. A pasted link is refused and the code asked for again, up to three times. A normal sign-in
+  counts as soon as the new login file is written, whether or not Claude Code exits.
 - **A round says OK only after a switch would accept it.** `make_year_token` stores the token, then calls
   `claude_identity()`; anything but `year token` removes it and reports FAILED with the reason. Each step
   is written, without tokens, codes or links, to `logs\account-switcher-sign-in.log`.

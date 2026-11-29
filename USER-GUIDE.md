@@ -112,8 +112,9 @@ setup.cmd claude personal me@example.com
    already signed in cannot log you in as the wrong account.
 2. Open a **private** browser window (Ctrl+Shift+N), press Ctrl+V in the address bar and Enter, sign in
    as that account, and click Authorize. The page hands the approval back to the tool on this PC by
-   itself: there is no code to paste. (Only if the page shows a code instead, press Enter in the tool and
-   follow what it says.)
+   itself: there is nothing to type in the tool. If the sign-in page emails you a code, type it into the
+   browser page. (Only if, after Authorize, the page shows a code to copy, press C in the tool and follow
+   what it says.)
 3. If the account was not signed in yet, that was its normal sign-in, and a second link follows for its
    **year-long sign-in**. Approve it the same way, in the same private window.
 4. The tool checks with Anthropic that both belong to that account, and ends the account with **OK** only

@@ -236,16 +236,20 @@ class LinkCatcher:
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
-def enter_pressed():
-    """True when Enter was pressed in this window since the last look; other keys are dropped."""
+def key_pressed(wanted):
+    """True when one of ``wanted`` was pressed in this window since the last look; other keys are dropped."""
     try:
         import msvcrt
     except ImportError:
         return False
     pressed = False
     while msvcrt.kbhit():
-        pressed = msvcrt.getwch() in ('\r', '\n') or pressed
+        pressed = msvcrt.getwch().lower() in wanted or pressed
     return pressed
+
+
+def looks_like_link(text):
+    return text.lower().startswith(('http', 'claude.ai', 'claude.com')) or 'oauth/authorize' in text
 
 
 def approve(key, terminal, catcher, finished):
@@ -258,14 +262,15 @@ def approve(key, terminal, catcher, finished):
         print('FAILED: Claude Code did not give a sign-in link.')
         note(key, 'no sign-in link')
         return False
-    ask_code = auto is None
     if auto:
         subprocess.run(['clip.exe'], input=auto, text=True)
         print(f'\nA sign-in link is on your CLIPBOARD. Open a PRIVATE browser window (Ctrl+Shift+N), press Ctrl+V in '
               f'the address bar and Enter, sign in as {email}, and click Authorize.\n'
-              'This window carries on by itself once you approve; there is no code to paste.\n'
-              '(Only if the page shows a code instead, press Enter here.)')
+              'If the sign-in page emails you a code, type that code into the browser page, not here.\n'
+              'This window carries on by itself once you click Authorize: nothing to type here.\n'
+              '(Only if, after Authorize, the page shows a code to copy, press C here.)')
         note(key, 'waiting for approval through the browser return link')
+        key_pressed(('c',))  # keys pressed before the link was shown do not count
         end = time.time() + APPROVAL_SECONDS
         while time.time() < end:
             if finished():
@@ -273,8 +278,7 @@ def approve(key, terminal, catcher, finished):
             if not terminal.running():
                 time.sleep(1)
                 return finished()
-            if enter_pressed():
-                ask_code = True
+            if key_pressed(('c',)):
                 break
             time.sleep(0.3)
         else:
@@ -286,18 +290,28 @@ def approve(key, terminal, catcher, finished):
         note(key, 'no code link')
         return False
     subprocess.run(['clip.exe'], input=manual, text=True)
-    print(f'\nA sign-in link {"for a code " if auto else ""}is on your CLIPBOARD. In a PRIVATE browser window: Ctrl+V in '
-          f'the address bar, Enter, sign in as {email}, click Authorize, and copy the code the page shows.')
+    print(f'\nA {"different " if auto else ""}sign-in link is on your CLIPBOARD. Open it in the PRIVATE browser window '
+          f'(Ctrl+V in the address bar, Enter), sign in as {email}, click Authorize, and COPY the code the page shows.')
     note(key, 'waiting for a pasted code')
-    try:
-        code = input('Paste the code here (Ctrl+V or right-click) and press Enter: ').strip()
-    except (KeyboardInterrupt, EOFError):
-        print('\nCancelled.')
-        note(key, 'cancelled at the code prompt')
-        return False
-    if not code:
+    for attempt in range(3):
+        try:
+            code = input('Then paste that code here (Ctrl+V or right-click) and press Enter: ').strip()
+        except (KeyboardInterrupt, EOFError):
+            print('\nCancelled.')
+            note(key, 'cancelled at the code prompt')
+            return False
+        if looks_like_link(code):
+            print('That is the sign-in link, not the code. Paste the link into the private browser window\'s address '
+                  'bar first; the page then shows the code to copy.')
+            subprocess.run(['clip.exe'], input=manual, text=True)
+            note(key, 'a link was pasted instead of the code')
+            continue
+        if code:
+            break
+        print('Nothing was pasted.')
+    else:
         print('FAILED: no code was pasted.')
-        note(key, 'empty code')
+        note(key, 'no code after three tries')
         return False
     # The code and the Enter go separately, so Claude Code's input box cannot take the Enter as part of a paste.
     terminal.type(code)
@@ -466,8 +480,7 @@ def sign_in(key):
         return 'Claude Code could not be started'
 
     def finished():
-        if terminal.running():
-            return False
+        # Claude Code may stay open after a successful login, so the new login file is what counts.
         try:
             cred = ops._credentials(key, attempts=2, pause=0.1)
         except ops.CredentialsUnreadable:
